@@ -4,7 +4,9 @@
 
 ### Changed
 
-- Speed up `parse_obo` by splitting term tags once and handling simple quoted xrefs directly.
+- Speed up `parse_obo` by splitting term tags once and handling simple quoted xrefs directly:
+  the bundled ontology parses in 83.1 ms instead of 115.5 ms (median of 9, one core, about
+  1.4x), with identical output. Thanks @hunkyukang.
 
 ### Fixed
 
