@@ -85,6 +85,27 @@ def test_unrecognised_line_syntax_warns(tmp_path):
     assert db[1].is_a == ()
 
 
+def test_non_mod_id_does_not_replace_term_id(tmp_path):
+    path = _obo(tmp_path, _term(1, "example", "id: GO:0000002"))
+    db = parse_obo(path)
+    assert [entry.id for entry in db] == [1]
+    assert db[1].name == "example"
+
+
+def test_malformed_tags_leave_term_fields_intact(tmp_path):
+    extra = "name:\ndef: unquoted\nxref: Unimod: 214\nrelationship: part_of GO:0000002\ncomment: kept"
+    path = _obo(tmp_path, _term(1, "example", extra))
+    with pytest.warns(UserWarning) as record:
+        entry = parse_obo(path)[1]
+    for tag in ("name:", "def:", "xref:", "relationship:"):
+        assert any(f"unrecognised '{tag}'" in str(w.message) for w in record)
+    assert entry.name == "example"
+    assert entry.definition == "A definition."
+    assert entry.xref_unimod is None
+    assert entry.relationships == ()
+    assert entry.comment == "kept"
+
+
 @pytest.mark.parametrize(
     ("extra", "check"),
     [

@@ -28,12 +28,16 @@ if TYPE_CHECKING:
 # Compiled regexes (module-level, compiled once)
 _OBO_TRAILING = r'(?:\s*\{(?:[^}"\\]|\\.|"(?:[^"\\]|\\.)*")*\})?(?:\s*!.*)?\s*$'
 _IS_OBSOLETE_RE = re.compile(rf"^is_obsolete:\s+(true|false){_OBO_TRAILING}")
-_DEF_RE = re.compile(rf'^def:\s+"((?:[^"\\]|\\.)*)"\s+\[((?:[^\]"\\]|\\.|"(?:[^"\\]|\\.)*")*)\]{_OBO_TRAILING}')
-_SYNONYM_RE = re.compile(rf'^synonym:\s+"((?:[^"\\]|\\.)*)"\s+(\w+)\s+(\S+)\s+\[\]{_OBO_TRAILING}')
+# Consume runs of ordinary characters at once, stopping for escaped characters.
+_QUOTED = r'[^"\\]*(?:\\.[^"\\]*)*'
+_DBXREF_LIST = rf'[^\]"\\]*(?:(?:\\.|"{_QUOTED}")[^\]"\\]*)*'
+_DEF_RE = re.compile(rf'^def:\s+"({_QUOTED})"\s+\[({_DBXREF_LIST})\]{_OBO_TRAILING}')
+_SYNONYM_RE = re.compile(rf'^synonym:\s+"({_QUOTED})"\s+(\w+)\s+(\S+)\s+\[\]{_OBO_TRAILING}')
 _IS_A_RE = re.compile(r"^is_a:\s+MOD:(\d+)")
 _REPLACED_BY_RE = re.compile(r"^replaced_by:\s+MOD:(\d+)\s*(?:!.*)?$")
 _RELATIONSHIP_RE = re.compile(r"^relationship:\s+(\S+)\s+MOD:(\d+)")
-_XREF_RE = re.compile(rf'^xref:\s+([^:]+):\s+"((?:[^"\\]|\\.)*)"{_OBO_TRAILING}')
+_PLAIN_XREF_RE = re.compile(r'([^:\s]+): "([^"\\]*)"')
+_XREF_RE = re.compile(rf'^xref:\s+([^:]+):\s+"({_QUOTED})"{_OBO_TRAILING}')
 
 _OBO_UNESCAPE = {
     "n": "\n",
@@ -229,12 +233,6 @@ def _convert[T](convert: Callable[[str], T], value: str, field: str, where: str)
         raise PsimodParseError(f"{where}: malformed {field} {value!r}") from None
 
 
-def _parse_float(value: str | None, field: str, where: str) -> float | None:
-    if value is None or value == "none":
-        return None
-    return _convert(float, value, field, where)
-
-
 def _parse_str_or_none(value: str | None) -> str | None:
     if value is None or value == "none":
         return None
@@ -323,20 +321,42 @@ def _build_entry(block: list[tuple[int, str]], path: Path | str, issues: _Issues
     replaced_by: list[int] = []
 
     for lineno, line in block:
-        if line.startswith("id: "):
+        tag, sep, value = line.partition(": ")
+        if not sep:
+            tag = ""
+        if tag == "xref":
+            # Most xrefs have a plain quoted value and no trailing modifiers.
+            m = _PLAIN_XREF_RE.fullmatch(value)
+            if m:
+                key, xref_val = m.groups()
+            elif m := _XREF_RE.match(line):
+                key, xref_val = m.group(1), _unescape_obo(m.group(2))
+            elif m := _XREF_UNIPROT_RE.match(line):
+                # Pre-1.039 unquoted uniprot.ptm form.
+                xref_uniprot_ptm = _unescape_obo(m.group(2))
+                continue
+            else:
+                issues.line("xref:", lineno, line)
+                continue
+            if xref_val:
+                xrefs[key] = (xref_val, lineno)
+                # Keep distinct Unimod values in source order as well as the last value.
+                if key == "Unimod" and xref_val not in unimod_xrefs:
+                    unimod_xrefs.append(xref_val)
+        elif tag == "id":
             if line.startswith("id: MOD:"):
                 token = line[8:].split(maxsplit=1)
                 entry_id = _convert(int, token[0] if token else "", "id", f"{path}, line {lineno}")
-        elif line.startswith("name: "):
-            name = _unescape_obo(line[6:])
-        elif line.startswith("def: "):
+        elif tag == "name":
+            name = _unescape_obo(value)
+        elif tag == "def":
             m = _DEF_RE.match(line)
             if m:
                 definition = _unescape_obo(m.group(1))
                 definition_ref = _unescape_dbxref_list(m.group(2).strip())
             else:
                 issues.line("def:", lineno, line)
-        elif line.startswith("synonym: "):
+        elif tag == "synonym":
             m = _SYNONYM_RE.match(line)
             if m:
                 value, scope, type_str = _unescape_obo(m.group(1)), m.group(2), m.group(3)
@@ -344,52 +364,34 @@ def _build_entry(block: list[tuple[int, str]], path: Path | str, issues: _Issues
                 synonyms.append(Synonym(value=value, type=syn_type, scope=scope))
             else:
                 issues.line("synonym:", lineno, line)
-        elif line.startswith("is_a: "):
+        elif tag == "is_a":
             m = _IS_A_RE.match(line)
             if m:
                 is_a.append(int(m.group(1)))
             else:
                 issues.line("is_a:", lineno, line)
-        elif line.startswith("relationship: "):
+        elif tag == "relationship":
             m = _RELATIONSHIP_RE.match(line)
             if m:
                 rel_type = issues.enum_value(RelationshipType, "relationship type", m.group(1), lineno)
                 relationships.append(Relationship(type=rel_type, target_id=int(m.group(2))))
             else:
                 issues.line("relationship:", lineno, line)
-        elif _SUBSET_SLIM_RE.match(line):
-            in_slim_subset = True
-        elif line.startswith("comment: "):
-            comment = _unescape_obo(line[9:])
-        elif obsolete_match := _IS_OBSOLETE_RE.fullmatch(line):
-            # OBO 1.4 permits trailing modifiers and comments on every tag-value pair.
-            # Preserve the default-false behavior (including repeated false tags).
-            if obsolete_match.group(1) == "true":
-                is_obsolete = True
-        elif line.startswith("replaced_by: "):
+        elif tag == "comment":
+            comment = _unescape_obo(value)
+        elif tag == "replaced_by":
             m = _REPLACED_BY_RE.match(line)
             if m:
                 replaced_by.append(int(m.group(1)))
             else:
                 issues.line("replaced_by:", lineno, line)
-        elif line.startswith("xref: "):
-            # Pre-1.039 uniprot.ptm form, unquoted with no space: "xref: uniprot.ptm:PTM-0369"
-            m = _XREF_UNIPROT_RE.match(line)
-            if m:
-                xref_uniprot_ptm = _unescape_obo(m.group(2))
-                continue
-            # Standard xref: KEY: "VALUE"; an empty value ("") means no value, like an absent xref
-            m = _XREF_RE.match(line)
-            if m:
-                xref_val = _unescape_obo(m.group(2))
-                if xref_val:
-                    xrefs[m.group(1)] = (xref_val, lineno)
-                    # Unimod is the one xref PSI-MOD repeats with different values (e.g. MOD:01506
-                    # lists Unimod:214 and Unimod:889); keep each one, not only the last.
-                    if m.group(1) == "Unimod" and xref_val not in unimod_xrefs:
-                        unimod_xrefs.append(xref_val)
-            else:
-                issues.line("xref:", lineno, line)
+        elif obsolete_match := _IS_OBSOLETE_RE.fullmatch(line):
+            # OBO 1.4 permits trailing modifiers and comments on every tag-value pair.
+            # Preserve the default-false behavior (including repeated false tags).
+            if obsolete_match.group(1) == "true":
+                is_obsolete = True
+        elif _SUBSET_SLIM_RE.match(line):
+            in_slim_subset = True
         else:
             key = _unhandled_key(line)
             if key is not None:
@@ -411,7 +413,13 @@ def _build_entry(block: list[tuple[int, str]], path: Path | str, issues: _Issues
         return f"{path}, line {xrefs[key][1]} (MOD:{entry_id:05d})"
 
     def number(key: str) -> float | None:
-        return _parse_float(raw(key), key, where(key)) if key in xrefs else None
+        value = raw(key)
+        if value is None or value == "none":
+            return None
+        try:
+            return float(value)
+        except ValueError:
+            raise PsimodParseError(f"{where(key)}: malformed {key} {value!r}") from None
 
     def enum_xref[E: StrEnum](enum: type[E], key: str) -> E | str | None:
         if key not in xrefs:
@@ -521,7 +529,7 @@ def _parse_obo(path: Path, shown: Path | str) -> PsiModDatabase:
 
     with path.open(encoding="utf-8") as fh:
         for lineno, raw_line in enumerate(fh, start=1):
-            line = raw_line.rstrip("\n").rstrip("\r")
+            line = raw_line.rstrip("\r\n")
 
             if line == "[Term]":
                 if in_term and current_block:
