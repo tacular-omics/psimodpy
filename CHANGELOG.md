@@ -5,7 +5,11 @@
 ### Fixed
 
 - Preserve raw non-term OBO stanzas through parsing, filtered loading and OBO export,
-  so relationship definitions and unknown stanza kinds are not silently lost.
+  so relationship definitions and unknown stanza kinds are not silently lost. They are kept,
+  uninterpreted, in the new `PsiModDatabase.raw_stanza_lines`, which the `raw_stanza_lines=`
+  keyword of `PsiModDatabase(...)` and `write_obo` takes. **Who sees a difference:**
+  `db.write_obo()` on the bundled ontology now writes its four `[Typedef]` stanzas after the
+  terms, where 1.3.0 dropped them.
 
 - Every `/api/*` route answers an unknown query parameter with HTTP 422 naming it and listing
   what the route accepts, instead of ignoring it and answering 200. A misspelling was the
@@ -16,23 +20,49 @@
   link may carry a tracking one and hiding the page over that would be worse; the `/mcp`
   endpoint is a mounted sub-application and does not run app dependencies, so it is
   unaffected. **Who sees a difference:** a client that sends a parameter psimodpy never read
-  now gets a 422 where it used to get an answer to a different question.
+  now gets a 422 where it used to get an answer to a different question. `/openapi.json`
+  declares that 422's body as `UnknownQueryParameterError` (`detail` a string) on every checked
+  route, `/api/health` included, as `anyOf` with FastAPI's own `HTTPValidationError` (`detail`
+  a list) where a route has parameters FastAPI validates, so a client generated from the
+  schema can decode both.
+
+- `is_obsolete` now accepts OBO 1.4 trailing comments, modifiers and whitespace after
+  `true` or `false`. Previously these lines were dropped as unrecognised and an
+  obsolete term could incorrectly load as active. Invalid boolean values, such as
+  `TRUE`, now produce a warning; 1.3.0 dropped them without one. **Who sees a difference:**
+  callers parsing external OBO files with annotated `is_obsolete` tags; the bundled PSI-MOD
+  data is unchanged.
+
+- OBO parser now warns about every `[Term]` line whose tag no rule handles, such as
+  `consider:`, `alt_id:`, `property_value:`, `creation_date:` or a `subset:` value other than
+  `PSI-MOD-slim`, instead of dropping those lines silently. One grouped warning per tag names
+  the tag, how many lines carried it and the first of them, like the existing
+  unrecognised-line warnings; the entry still parses. Leading whitespace is stripped before
+  grouping, and lines that are not tag-shaped share one `(no tag)` warning rather than one
+  warning each. A comment line is not reported: the OBO guide says lines beginning with `!`
+  "are ignored by parsers". Nor is `is_obsolete: false`, which is the tag's legal default.
+  **Who sees a difference:** anyone loading a file that uses tags psimodpy does not read -
+  upstream's `PSI-MOD-newstyle.obo` is the case that matters, where 16,236 `property_value:`
+  lines carry every mass, formula, origin and source and used to vanish without a word.
+  `load()` on the bundled ontology still emits no warnings. Thanks @draarivpatel-ui.
 
 ### Added
 
 - `PsiModEntry.replaced_by` holds the ids from the OBO `replaced_by` tags of an obsolete term,
-  and `PsiModDatabase.resolve` follows that tag when PSI-MOD's own `xref: Remap` is absent, so
-  an obsolete term that names its replacement the standard way now resolves to it. The OBO 1.4
+  and `PsiModDatabase.resolve` reads it alongside PSI-MOD's own `xref: Remap`, so an obsolete
+  term that names its replacement the standard way now resolves to it. Neither tag outranks the
+  other: the walk continues only while the two name exactly one id between them. The OBO 1.4
   guide says the tag "Gives a term which replaces an obsolete term" and that its value "can
   safely be used to automatically reassign instances". `write_obo` writes the tag back, after
   `is_obsolete`, because the guide allows it only on obsolete terms. The tag is also read from
   files whose terms carry several of them, but `resolve` stops at such a term, because the
   guide permits more than one and they name no single replacement; read the attribute in that
-  case. The `consider` tag is still not read: the guide makes it a suggestion for a human
-  expert to review, not a replacement. **Who sees a difference:** anyone loading an OBO file
-  that uses `replaced_by`, which today means upstream's own `PSI-MOD.obo` (one term, MOD:00306
-  to MOD:02119) and `PSI-MOD-newstyle.obo` (67 terms). The bundled ontology has none, so
-  `load()` with no argument is unchanged.
+  case, and the same holds for a term whose `replaced_by` and `xref: Remap` name different
+  terms, which 1.3.0 resolved through `Remap` alone. The `consider` tag is still not read:
+  the guide makes it a suggestion for a human expert to review, not a replacement. **Who sees
+  a difference:** anyone loading an OBO file that uses `replaced_by`, which today means
+  upstream's own `PSI-MOD.obo` (one term, MOD:00306 to MOD:02119) and `PSI-MOD-newstyle.obo`
+  (67 terms). The bundled ontology has none, so `load()` with no argument is unchanged.
 - `PsiModEntry.xref_smiles` holds the `xref: Smiles` value, an OpenSMILES string for the whole
   modified residue, which was read as nothing and dropped by `write_obo`. The CV's own field
   table defines the key as "An OpenSMILES string encoding the full modified residue (residue +
@@ -54,27 +84,6 @@
   revisited and an `is_a` cycle ends. A term is not its own ancestor, descendant or
   `is_descendant_of` itself; an unknown or malformed id gives `[]` / `False`. `get_parents`,
   `get_children`, `search_mass` and the REST and MCP tools are unchanged. Thanks @ritanjay.
-
-### Fixed
-
-- `is_obsolete` now accepts OBO 1.4 trailing comments, modifiers and whitespace after
-  `true` or `false`. Previously these lines were dropped as unrecognised and an
-  obsolete term could incorrectly load as active. Invalid boolean values still
-  produce a warning. **Who sees a difference:** callers parsing external OBO
-  files with annotated `is_obsolete` tags; the bundled PSI-MOD data is unchanged.
-
-- OBO parser now warns about every `[Term]` line whose tag no rule handles, such as
-  `consider:`, `alt_id:`, `property_value:`, `creation_date:` or a `subset:` value other than
-  `PSI-MOD-slim`, instead of dropping those lines silently. One grouped warning per tag names
-  the tag, how many lines carried it and the first of them, like the existing
-  unrecognised-line warnings; the entry still parses. Leading whitespace is stripped before
-  grouping, and lines that are not tag-shaped share one `(no tag)` warning rather than one
-  warning each. A comment line is not reported: the OBO guide says lines beginning with `!`
-  "are ignored by parsers". Nor is `is_obsolete: false`, which is the tag's legal default.
-  **Who sees a difference:** anyone loading a file that uses tags psimodpy does not read -
-  upstream's `PSI-MOD-newstyle.obo` is the case that matters, where 16,236 `property_value:`
-  lines carry every mass, formula, origin and source and used to vanish without a word.
-  `load()` on the bundled ontology still emits no warnings. Thanks @draarivpatel-ui.
 
 ## [1.3.0] (2026-11-16)
 
