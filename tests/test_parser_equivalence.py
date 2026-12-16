@@ -31,7 +31,14 @@ def test_bundled_parser_digest():
         sort_keys=True,
     )
     digest = hashlib.sha256(payload.encode()).hexdigest()
-    assert digest == "72e08ba73e0c873294766604413348fca48d57f5c88ecc6a385b5f84657de3de"
+    # Golden value for the bundled PSI-MOD.obo as parsed before the #120 dispatch rewrite. It
+    # pins the parser AND the data, so it changes legitimately in two cases only:
+    # - a refresh of src/psimodpy/data/PSI-MOD.obo (the 2116 / 1971 counts above move too), or
+    # - a PsiModEntry field added, removed or reordered.
+    # Then regenerate it from a commit whose parser logic is unchanged: run this test, check that
+    # the counts and the failure are explained by the data or field change alone, and paste the
+    # new digest printed below. A mismatch with neither change is a parser regression.
+    assert digest == "72e08ba73e0c873294766604413348fca48d57f5c88ecc6a385b5f84657de3de", f"new digest: {digest}"
 
 
 def test_duplicate_names_and_repeated_xrefs(tmp_path):
