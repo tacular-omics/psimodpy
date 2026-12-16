@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
@@ -24,6 +24,7 @@ from psimodpy.server.models import (
     PsiModSummary,
     SearchResponse,
     SummaryPage,
+    UnknownQueryParameterError,
     to_psimod_entry,
     to_psimod_summary,
     to_summary_page,
@@ -198,7 +199,44 @@ def _reject_unknown_query_params(request: Request) -> None:
     )
 
 
-app = FastAPI(
+_UNKNOWN_QUERY_PARAMETER_SCHEMA = "UnknownQueryParameterError"
+
+
+class _App(FastAPI):
+    def openapi(self) -> dict[str, Any]:
+        """FastAPI's schema, plus the 422 that :func:`_reject_unknown_query_params` really sends.
+
+        FastAPI declares a 422 only on a route with parameters, and only as its own
+        ``HTTPValidationError`` (``detail`` a list). The unknown-parameter 422 has ``detail`` as
+        a string and can come from every checked route, ``/api/health`` included, so a client
+        generated from the unpatched schema fails to decode it. Each checked route's 422
+        therefore becomes ``anyOf`` the FastAPI shape (where FastAPI declared one) and this one.
+        """
+        if self.openapi_schema is not None:
+            return self.openapi_schema
+        schema = super().openapi()
+        schemas = schema.setdefault("components", {}).setdefault("schemas", {})
+        schemas[_UNKNOWN_QUERY_PARAMETER_SCHEMA] = UnknownQueryParameterError.model_json_schema()
+        ref = {"$ref": f"#/components/schemas/{_UNKNOWN_QUERY_PARAMETER_SCHEMA}"}
+        for route in self.routes:
+            if not isinstance(route, APIRoute) or not route.include_in_schema or route.path in _UNVALIDATED_QUERY_PATHS:
+                continue
+            for method in route.methods or ():
+                responses = schema["paths"][route.path_format][method.lower()]["responses"]
+                existing = responses.get("422")
+                if existing is None:
+                    responses["422"] = {
+                        "description": "Unknown query parameter",
+                        "content": {"application/json": {"schema": ref}},
+                    }
+                else:
+                    content = existing["content"]["application/json"]
+                    content["schema"] = {"anyOf": [content["schema"], ref]}
+                    existing["description"] = "Validation Error or unknown query parameter"
+        return schema
+
+
+app = _App(
     title="psimodpy API",
     description="REST + MCP interface to the PSI-MOD ontology.",
     version=psimodpy.__version__,

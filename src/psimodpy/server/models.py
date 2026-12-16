@@ -91,6 +91,17 @@ class PsiModSummary(BaseModel):
     is_obsolete: bool
 
 
+class UnknownQueryParameterError(BaseModel):
+    """Body of the HTTP 422 for a query parameter the route does not declare.
+
+    A different shape from FastAPI's own validation 422 (``HTTPValidationError``, whose
+    ``detail`` is a list): here ``detail`` is one sentence naming the unknown parameters and
+    listing the accepted ones.
+    """
+
+    detail: str
+
+
 class HealthResponse(BaseModel):
     ok: bool
     package: str

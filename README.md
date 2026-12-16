@@ -149,7 +149,9 @@ include_obsolete=False)` returns `(entry, delta - diff_mono)` pairs within `tole
 **Errors**: `PsimodError`, `PsimodParseError` (also a `ValueError`) for malformed OBO input, and
 `PsimodKeyError` (also a `KeyError`) from `db[key]` on a miss. `get_by_id` returns `None` for an
 unknown or malformed id; only `db[key]` raises. `resolve(id)` follows an obsolete term's
-`xref_remap` to the current term (cycle-safe); check `is_obsolete` on the result to spot a dead end.
+replacement to the current term (cycle-safe), reading both the OBO `replaced_by` tag and PSI-MOD's
+`xref: Remap`, and only while the two name exactly one id between them; check `is_obsolete` on the
+result to spot a dead end.
 
 **Data types**: `AminoAcid`, `Crosslink`, `Synonym` / `SynonymType`, `Relationship` /
 `RelationshipType`, `TermSpec`, `Source`.

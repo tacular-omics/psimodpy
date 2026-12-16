@@ -406,3 +406,83 @@ def test_the_mcp_mount_is_untouched_by_the_query_check(mcp_client: TestClient) -
     _mcp(mcp_client, "initialize", _INIT_PARAMS)
     resp = _mcp(mcp_client, "tools/call", {"name": "get_by_id", "arguments": {"id": "46"}}, req_id=2)
     assert resp["result"]["structuredContent"]["result"]["accession"] == "MOD:00046"
+
+
+# --- the 422 bodies against the published OpenAPI schema --------------------------------
+
+
+def _resolve(schema: dict[str, Any], root: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in schema:
+        node: Any = root
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            node = node[part]
+        schema = node
+    return schema
+
+
+def _conforms(value: Any, schema: dict[str, Any], root: dict[str, Any]) -> bool:
+    """A small JSON Schema check, enough for the shapes FastAPI and pydantic emit here."""
+    schema = _resolve(schema, root)
+    if "anyOf" in schema:
+        return any(_conforms(value, option, root) for option in schema["anyOf"])
+    kind = schema.get("type")
+    if kind == "object":
+        if not isinstance(value, dict) or any(key not in value for key in schema.get("required", ())):
+            return False
+        return all(_conforms(value[k], sub, root) for k, sub in schema.get("properties", {}).items() if k in value)
+    if kind == "array":
+        return isinstance(value, list) and all(_conforms(item, schema.get("items", {}), root) for item in value)
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    return kind is None
+
+
+def _declared_422(openapi: dict[str, Any], route_path: str) -> dict[str, Any]:
+    from fastapi.routing import APIRoute
+
+    # OpenAPI names a path by its format, without converters: {name:path} is {name} there.
+    path_format = next(r.path_format for r in app.routes if isinstance(r, APIRoute) and r.path == route_path)
+    responses = openapi["paths"][path_format]["get"]["responses"]
+    assert "422" in responses, f"{route_path} declares no 422"
+    return responses["422"]["content"]["application/json"]["schema"]
+
+
+def test_the_schema_checker_can_tell_the_two_422_shapes_apart() -> None:
+    """Without this the tests below could pass on a checker that accepts anything."""
+    with TestClient(app) as client:
+        openapi = client.get("/openapi.json").json()
+    fastapi_shape = {"$ref": "#/components/schemas/HTTPValidationError"}
+    ours = {"$ref": "#/components/schemas/UnknownQueryParameterError"}
+    assert not _conforms({"detail": "unknown query parameter 'x'"}, fastapi_shape, openapi)
+    assert not _conforms({"detail": [{"loc": ["query", "limit"], "msg": "m", "type": "t"}]}, ours, openapi)
+    assert _conforms({"detail": "unknown query parameter 'x'"}, ours, openapi)
+
+
+@pytest.mark.parametrize("route_path", sorted(_SAMPLE_REQUESTS))
+def test_the_unknown_parameter_422_matches_the_published_schema(route_path: str) -> None:
+    """A client generated from /openapi.json must be able to decode the 422 it gets back."""
+    sample = _SAMPLE_REQUESTS[route_path]
+    joiner = "&" if "?" in sample else "?"
+    with TestClient(app) as client:
+        openapi = client.get("/openapi.json").json()
+        r = client.get(f"{sample}{joiner}bogus=1")
+    assert r.status_code == 422
+    assert _conforms(r.json(), _declared_422(openapi, route_path), openapi), (route_path, r.json())
+
+
+def test_fastapis_own_validation_422_still_matches_the_published_schema() -> None:
+    with TestClient(app) as client:
+        openapi = client.get("/openapi.json").json()
+        r = client.get("/api/entries?limit=0")
+    assert r.status_code == 422
+    assert isinstance(r.json()["detail"], list)
+    assert _conforms(r.json(), _declared_422(openapi, "/api/entries"), openapi)
+
+
+def test_the_dashboard_routes_stay_out_of_the_422_schema() -> None:
+    with TestClient(app) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+    for path in ("/", "/data.json"):
+        assert "422" not in paths.get(path, {}).get("get", {}).get("responses", {})
