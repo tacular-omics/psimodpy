@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up `parse_obo` by splitting term tags once and handling simple quoted xrefs directly.
+
 ### Fixed
 
 - Preserve raw non-term OBO stanzas through parsing, filtered loading and OBO export,
