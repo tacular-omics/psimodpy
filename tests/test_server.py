@@ -486,3 +486,14 @@ def test_the_dashboard_routes_stay_out_of_the_422_schema() -> None:
         paths = client.get("/openapi.json").json()["paths"]
     for path in ("/", "/data.json"):
         assert "422" not in paths.get(path, {}).get("get", {}).get("responses", {})
+
+
+def test_the_422_descriptions_match_the_sibling_packages() -> None:
+    """unimodpy and uniprotptmpy publish the same wording, so the three schemas read alike."""
+    with TestClient(app) as client:
+        paths = client.get("/openapi.json").json()["paths"]
+    assert paths["/api/health"]["get"]["responses"]["422"]["description"] == "Unknown query parameter"
+    assert (
+        paths["/api/entries"]["get"]["responses"]["422"]["description"]
+        == "Validation Error, or an unknown query parameter"
+    )

@@ -232,7 +232,7 @@ class _App(FastAPI):
                 else:
                     content = existing["content"]["application/json"]
                     content["schema"] = {"anyOf": [content["schema"], ref]}
-                    existing["description"] = "Validation Error or unknown query parameter"
+                    existing["description"] = f"{existing['description']}, or an unknown query parameter"
         return schema
 
 
