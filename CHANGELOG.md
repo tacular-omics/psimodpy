@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.0] (2026-12-19)
+
 ### Changed
 
 - Speed up `parse_obo` by splitting term tags once and handling simple quoted xrefs directly:
