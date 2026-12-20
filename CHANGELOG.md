@@ -15,7 +15,7 @@
   uninterpreted, in the new `PsiModDatabase.raw_stanza_lines`, which the `raw_stanza_lines=`
   keyword of `PsiModDatabase(...)` and `write_obo` takes. **Who sees a difference:**
   `db.write_obo()` on the bundled ontology now writes its four `[Typedef]` stanzas after the
-  terms, where 1.3.0 dropped them.
+  terms, where 1.3.0 dropped them. Thanks @manav4u.
 
 - Every `/api/*` route answers an unknown query parameter with HTTP 422 naming it and listing
   what the route accepts, instead of ignoring it and answering 200. A misspelling was the
@@ -37,7 +37,7 @@
   obsolete term could incorrectly load as active. Invalid boolean values, such as
   `TRUE`, now produce a warning; 1.3.0 dropped them without one. **Who sees a difference:**
   callers parsing external OBO files with annotated `is_obsolete` tags; the bundled PSI-MOD
-  data is unchanged.
+  data is unchanged. Thanks @ashenthefox.
 
 - OBO parser now warns about every `[Term]` line whose tag no rule handles, such as
   `consider:`, `alt_id:`, `property_value:`, `creation_date:` or a `subset:` value other than

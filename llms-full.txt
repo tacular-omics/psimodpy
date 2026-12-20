@@ -82,6 +82,10 @@ Parse an OBO file. Keeps the file's header lines on `db.header_lines` so
 duplicate id raises `PsimodError`. Recoverable problems only `warnings.warn`: a
 `[Term]` without id or name is skipped, an unknown synonym type, relationship type,
 TermSpec or Source is kept as a plain string, and an unrecognised line is dropped.
+A `[Term]` line whose tag psimodpy does not read (`consider:`, `property_value:`, ...)
+is dropped with one warning per tag; `!` comment lines and `is_obsolete: false` are
+not reported. Non-term stanzas (`[Typedef]`, ...) are kept uninterpreted on
+`db.raw_stanza_lines` and written back after the terms by `write_obo`.
 
 ### `psimodpy.download(dest: Path | str | None = None, *, force: bool = False) -> Path`
 
@@ -189,7 +193,9 @@ their fields are) or `StrEnum`s (compare equal to their string value).
 | `xrefs_unimod` | `tuple[str, ...]` | every Unimod xref in file order, e.g. `("Unimod:214", "Unimod:889")` for MOD:01506; `()` if none |
 | `xref_uniprot_ptm` | `str \| None` | e.g. `"PTM-0253"` |
 | `xref_gnome` | `str \| None` | e.g. `"GNO:G29068FM"` |
+| `xref_smiles` | `str \| None` | `xref: Smiles`, an OpenSMILES string for the whole modified residue, `*` marking the backbone bonds |
 | `xref_remap` | `int \| None` | replacement id for an obsolete term |
+| `replaced_by` | `tuple[int, ...]` | ids from the OBO `replaced_by` tags of an obsolete term; `()` if none |
 | `in_slim_subset` | `bool` | member of PSI-MOD-slim |
 | `is_obsolete` | `bool` | marked obsolete |
 
@@ -308,14 +314,8 @@ e = db.resolve("MOD:00407")   # MOD:00599; check e.is_obsolete for a dead end
 Walk all ancestors of a term:
 
 ```python
-def ancestors(db, entry):
-    seen, stack = {}, list(db.get_parents(entry))
-    while stack:
-        p = stack.pop()
-        if p.id not in seen:
-            seen[p.id] = p
-            stack.extend(db.get_parents(p))
-    return list(seen.values())
+ancestors = db.get_ancestors("MOD:00046")   # breadth-first, each term once
+db.is_descendant_of("MOD:00046", "MOD:00000")  # True
 ```
 
 N-terminal modifications:
@@ -353,8 +353,12 @@ terms included.
 | `GET /api/search?q=...&limit=50` | `{query, total, limit, items: [Summary]}`; `q` required (422 without it), `limit` 1-500 |
 | `POST /mcp` | MCP endpoint, see section 9 |
 
+Every `/api/*` route answers a query parameter it does not declare with HTTP 422,
+`{"detail": "..."}` naming it and listing the accepted ones (`UnknownQueryParameterError`
+in `/openapi.json`). `/` and `/data.json` ignore stray parameters.
+
 Entry JSON (wire model `psimodpy.server.models.PsiModEntry`) has every dataclass
-field plus:
+field except `replaced_by`, `xref_smiles` and `definition_ref` (sent as `references`), plus:
 
 - `accession`: `"MOD:00046"`.
 - `references`: `definition_ref` split into `[{type, accession, value}]`, e.g.
